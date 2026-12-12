@@ -1,0 +1,15 @@
+.venv/
+node_modules/
+dist/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Camera SDK and local logs
+/MvSDKLog/
+*.log
+
+# Local environment settings
+.env
+.env.*
+!.env.example
