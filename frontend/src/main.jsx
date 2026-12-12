@@ -99,7 +99,7 @@ function App() {
 
   async function command(name) {
     setBusy(true); setError('');
-    try { setStatus(await api(name, name === 'start' ? {serial} : {})); }
+    try { setStatus(await api(name, name === 'start' ? {serial, vendor:devices.find(d=>d.serial===serial)?.vendor} : {})); }
     catch (e) { setError(e.message); }
     finally { setBusy(false); }
   }
@@ -107,8 +107,8 @@ function App() {
   const value = v => v == null ? '—' : String(v);
   const stale = status.waiting_for_frame;
   return <main>
-    <header><div><div className="eyebrow">MACHINE VISION / LIVE ACQUISITION</div><h1>Basler 相机实时预览</h1><p>GigE · 单相机采集工作台</p></div><div className="connection"><span className={`dot ${backendOnline ? 'online':''}`}/>{backendOnline?'后端在线':'后端离线'}</div></header>
-    <section className="toolbar"><label>相机<select value={serial} onChange={e=>setSerial(e.target.value)} disabled={active || busy}><option value="">请选择相机</option>{devices.map(d=><option key={d.serial} value={d.serial}>{d.model} / {d.serial}{d.ip ? ` / ${d.ip}`:''}</option>)}</select></label><button onClick={refreshDevices} disabled={active || busy}>刷新设备</button><button className="primary" disabled={!serial || active || busy || !backendOnline} onClick={()=>command('start')}>连接 / 开始</button><button disabled={!active || busy} onClick={()=>command('stop')}>停止 / 断开</button></section>
+    <header><div><div className="eyebrow">MACHINE VISION / LIVE ACQUISITION</div><h1>工业相机实时预览</h1><p>Basler / 海康机器人 · 单相机采集工作台</p></div><div className="connection"><span className={`dot ${backendOnline ? 'online':''}`}/>{backendOnline?'后端在线':'后端离线'}</div></header>
+    <section className="toolbar"><label>相机<select value={serial} onChange={e=>setSerial(e.target.value)} disabled={active || busy}><option value="">请选择相机</option>{devices.map(d=><option key={d.serial} value={d.serial}>{d.vendor ? d.vendor+' · ':''}{d.model} / {d.serial}{d.ip ? ` / ${d.ip}`:''}</option>)}</select></label><button onClick={refreshDevices} disabled={active || busy}>刷新设备</button><button className="primary" disabled={!serial || active || busy || !backendOnline} onClick={()=>command('start')}>连接 / 开始</button><button disabled={!active || busy} onClick={()=>command('stop')}>停止 / 断开</button></section>
     {(error || status.error) && <div role="alert" className="notice error">{error || status.error}</div>}
     {status.mock && <div className="notice">模拟模式：当前图像不是实际相机数据。</div>}
     {stale && <div className="notice">暂未收到新图像，请检查触发信号、网络和相机采集模式。画面可能已过期。</div>}
@@ -116,9 +116,9 @@ function App() {
     <div className={`image-panes ${paired?'paired':''}`}>
       <div><div className="image-label">{paired?'输入 · 相机输出':status.lut?.hardware_enabled?'相机输出 · 硬件 LUT':'相机输出'}</div><div className="viewport"><canvas ref={canvasRef} className={hasFrame?'':'hidden'}/>{!hasFrame && <div className="placeholder">{status.state==='streaming'?'等待相机图像…':'选择相机并开始采集'}</div>}{hasFrame && (stale||status.lut?.job?.state==='running') && <div className="stale">非实时 / 等待新帧</div>}</div></div>
       <div hidden={!paired}><div className="image-label">输出 · 软件 LUT</div><div className="viewport"><canvas ref={afterRef}/></div></div>
-    </div><div className="panelhead bottom"><span>原始尺寸：{f.width && f.height ? `${f.width} × ${f.height}`:'—'}</span><span>预览：Mono8 / JPEG {paired?'· 同帧对比':''}</span></div></section>
-    <aside><LutEditor api={api} status={status} online={backendOnline}/><section className="panel stats"><div className="panelhead">采集统计</div><div className="statgrid">{[['SDK 接收 FPS',status.acquisition_fps],['编码 FPS',status.preview_fps],['浏览器显示 FPS',displayFps],['累计接收帧',status.received],['采集失败帧',status.failed],['距最近接收 / s',status.frame_age_s]].map(([label,v])=><div key={label}><small>{label}</small><strong>{value(v)}</strong></div>)}</div></section><section className="panel features"><div className="panelhead">相机参数（连接时读取）</div><dl>{[['型号',f.model],['序列号',status.serial],['像素格式',f.pixel_format],['曝光 / μs',f.exposure_us],['增益 / dB',f.gain_db],['GainRaw',f.gain_raw],['触发选择',f.trigger_selector],['触发模式',f.trigger_mode],['触发源',f.trigger_source],['启动参数集',f.startup_set],['采集模式',f.acquisition_mode]].map(([label,v])=><div key={label}><dt>{label}</dt><dd>{value(v)}</dd></div>)}</dl></section></aside></div>
-    <footer>预览采用最新帧策略，不保证逐帧保存。仅在明确点击写入或关闭按钮时修改硬件 LUT；不自动加载或保存 UserSet，不写入曝光、ROI 和触发参数。</footer>
+    </div><div className="panelhead bottom"><span>原始尺寸：{f.width && f.height ? `${f.width} × ${f.height}`:'—'}</span><span>预览：{f.vendor==='HIKROBOT' && !f.pixel_format?.startsWith('Mono')?'彩色':'Mono8'} / JPEG {paired?'· 同帧对比':''}</span></div></section>
+    <aside><LutEditor api={api} status={status} online={backendOnline}/><section className="panel stats"><div className="panelhead">采集统计</div><div className="statgrid">{[['SDK 接收 FPS',status.acquisition_fps],['编码 FPS',status.preview_fps],['浏览器显示 FPS',displayFps],['累计接收帧',status.received],['采集失败帧',status.failed],['距最近接收 / s',status.frame_age_s]].map(([label,v])=><div key={label}><small>{label}</small><strong>{value(v)}</strong></div>)}</div></section><section className="panel features"><div className="panelhead">相机参数（连接时读取）</div><dl>{[['品牌',f.vendor],['型号',f.model],['序列号',status.serial],['像素格式',f.pixel_format],['曝光 / μs',f.exposure_us],['增益 / dB',f.gain_db],['GainRaw',f.gain_raw],['触发选择',f.trigger_selector],['触发模式',f.trigger_mode],['触发源',f.trigger_source],['启动参数集',f.startup_set],['采集模式',f.acquisition_mode]].map(([label,v])=><div key={label}><dt>{label}</dt><dd>{value(v)}</dd></div>)}</dl></section></aside></div>
+    <footer>预览采用最新帧策略，不保证逐帧保存。仅在手动操作时修改或保存硬件 LUT；不自动加载或保存 UserSet，不写入曝光、ROI 和触发参数。</footer>
   </main>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

@@ -17,13 +17,17 @@ def camera_table(camera, table):
         raise RuntimeError('相机 LUT 范围无效')
     # https://docs.baslerweb.com/lut — only 512 programmable points on this ace.
     # The acA1920-40gm reports 0..4095 with Inc=1 even for interpolated positions.
-    if (camera.GetDeviceInfo().GetModelName() == 'acA1920-40gm'
-            and lo == 0 and hi in (4088, 4095) and step == 1):
+    sparse = (camera.GetDeviceInfo().GetModelName() == 'acA1920-40gm'
+            and lo == 0 and hi in (4088, 4095) and step in (1, 8))
+    if sparse:
         step = 8
-    indices = list(range(lo, hi + 1, step))
-    if len(indices) > 4096:
+    indices = range(lo, hi + 1, step)
+    if not 2 <= len(indices) <= 4096:
         raise RuntimeError('不支持的 LUT 容量')
-    x = np.clip((np.asarray(indices) - lo) / (vmax - vmin) * (len(table)-1), 0, len(table)-1)
+    indices = list(indices)
+    # MVS can expose a 10-bit index and 12-bit output. Scale independently.
+    span = 4095 if sparse else hi-lo
+    x = np.clip((np.asarray(indices) - lo) / span * (len(table)-1), 0, len(table)-1)
     values = np.rint(vmin + np.interp(x, np.arange(len(table)), table) / 255 * (vmax-vmin)).astype(int)
     return indices, values.tolist(), {'entries': len(indices), 'index_min': lo, 'index_max': hi, 'index_step': step, 'value_min': vmin, 'value_max': vmax}
 
@@ -31,7 +35,7 @@ def camera_table(camera, table):
 def apply_camera_lut(camera, table):
     """Write and read back each entry; on error disable potentially partial LUT.
 
-    Does not save to nonvolatile memory. Call only when acquisition is stopped.
+    Does not explicitly execute LUTSave. Call only when acquisition is stopped.
     """
     indices, values, meta = camera_table(camera, table)
     camera.LUTEnable.SetValue(False)

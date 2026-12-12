@@ -1,12 +1,20 @@
-# Basler Live View — 工业相机实时显示 + LUT Editor
+# Basler / HIKROBOT Live View — 工业相机实时显示 + LUT Editor
 
-面向 Basler acA1920-40gm（GigE、单色），默认选择第一台相机，可在 `frontend/.env.local` 中设置 `VITE_CAMERA_SERIAL=你的序列号` 后重启前端或重新构建来指定优先相机，也可选择其他被 pylon 枚举的相机。工程为单相机、本机运行的预览工具。不是逐帧无损采集器。
+支持 Basler acA1920-40gm（GigE、单色）和海康机器人 MV-CU120-10GC（GigE、彩色），默认选择第一台相机，可在 `frontend/.env.local` 中设置 `VITE_CAMERA_SERIAL=你的序列号` 后重启前端或重新构建来指定优先相机，也可选择列表中的其他设备。工程为单相机、本机运行的预览工具。不是逐帧无损采集器。
+
+## 海康机器人 MVS 接入
+
+- 安装 Windows x64 MVS，包含运行库和 Python 示例。后端优先读取环境变量 `MVS_MVIMPORT` 指向的 MvImport 文件夹，其次查找 `%MVCAM_COMMON_RUNENV%/Samples/Python/MvImport` 和工程下的 `Python/MvImport`。仅使用 Basler 时无需安装 MVS。
+- 用 MVS 确认相机可出图，断开 MVS 对设备的连接后再启动本工程。设备下拉框显示品牌、型号、序列号及可用的 IP。支持枚举 GigE 和 USB3，实际测试使用 GigE。
+- MV-CU120-10GC 的 BayerRG8 预览由主机去马赛克。软件 LUT 逐通道映射，直方图统计亮度。彩色 Bayer 原始输出可能绕过相机内置处理，写入回读成功不代表图像已映射。
+- 使用相机当前选中的 LUT 表组。需要切换表组时先在 MVS 选择，再重连。若 Gamma 已开启，请先在 MVS 中关闭。该型号使用 1024 个索引、12 位输出，按各自范围独立缩放。
+- 请先备份原表。点击「写入并启用」后逐项回读。支持独立 LUTSave 的海康相机可在验证成功后点击「保存已写入的 LUT 到相机」。该按钮保存相机中的表，不包含之后在界面上编辑但未写入的曲线。部分无 LUTSave 的相机可能自动保存。程序不修改 User Set，断电后是否自动启用需单独验证。
 
 ## 1. Windows 快速启动
 
-建议 Windows 10/11 x64、Python 3.11 x64、Node.js 22 LTS、Basler pylon（安装 GigE 支持）。首次安装 Python/npm 依赖需要网络。
+建议 Windows 10/11 x64、Python 3.11 x64、Node.js 22 LTS、对应品牌的 pylon 或 MVS 驱动。首次安装 Python/npm 依赖需要网络。
 
-1. 用 pylon Viewer 确认相机可正常采集，确认电脑网卡与相机 IP 同网段。关闭 Viewer（至少关闭对该相机的连接）。
+1. 用 pylon Viewer 或 MVS 确认相机可正常采集，确认电脑网卡与相机 IP 同网段。关闭 Viewer（至少关闭对该相机的连接）。
 2. 如果希望自由运行预览，在 Viewer 中预先配置连续采集、关闭相关触发，并保存到 UserSet1 / 设置为默认启动配置；如要预览外部触发图像，请保留硬件触发并提供信号。本程序不主动改写这些配置。
 3. 双击根目录 `start_backend.bat`，打开后端（第一次安装依赖）。
 4. 双击 `start_frontend.bat`，打开前端开发服务器。
@@ -53,11 +61,11 @@ npm run build
 ## 2. 架构
 
 ```text
-Basler GigE camera
-    | pypylon / LatestImageOnly
+Basler / HIKROBOT camera
+    | pypylon or MVS / latest frame
     v
 CameraService (single worker thread)
-    | read frame / Mono8 conversion / JPEG encoding
+    | read frame / Mono8 or BGR conversion / JPEG encoding
     v
 Latest JPEG slot (thread-safe, one frame)
     | WebSocket binary JPEG (client requests next)
@@ -70,7 +78,7 @@ React <-- REST --> FastAPI: enumerate / start / stop / status
 - 一个采集线程持有相机 SDK 实例，HTTP/WS 不直接操作该实例。连接、停止串行化。
 - pypylon 使用 `GrabStrategy_LatestImageOnly`；前端解码完成后才请求下一帧，不使用 Base64。多浏览器共享同一个 JPEG 缓存。
 - 除用户主动执行硬件 LUT 操作外，原始相机参数在连接时只读；不会主动写入曝光、增益、ROI、触发或 UserSet。SDK 的 StartGrabbing 可能按其采集流程设置 AcquisitionMode，不能视为所有设备节点绝对零写入。上电参数集由相机管理，打开相机不等同于重新上电。
-- 仅预览图转换成 Mono8 并 JPEG 压缩。若相机是 12 bit，预览转换会丢失位深，且 JPEG 有损，不可用于精密激光中心线计算。
+- 仅预览图转换成 Mono8 或 BGR8 并 JPEG 压缩。若相机是 12 bit，预览转换会丢失位深，且 JPEG 有损，不可用于精密激光中心线计算。
 - SDK 接收 FPS 是应用实际取到的帧率（包含跳过旧帧的影响），不等于传感器物理采集 FPS；采集失败帧不包含 LatestImageOnly 主动丢弃的帧。编码 FPS 与浏览器 FPS 分别统计。
 - WS 异常时网页自动重连；物理相机掉线后释放设备并显示错误，需要重新连接相机。无触发时显示等待状态，而非直接认定相机掉线。
 
@@ -129,10 +137,10 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -q tests
 ```
 
-本版在 Linux 环境运行 5 项后端测试，包含原有采集生命周期、多客户端，以及 LUT 数据验证、模拟 12-bit/512 项硬件节点写入/回读和失败禁用、模拟实时同帧反色对比及硬件模式切换。未连接真实 Basler 硬件，未测试 Windows/GigE 驱动；构建环境没有 React/Vite 离线依赖，未完成前端 npm build 和浏览器端验证。请在本地安装依赖后构建和验收。
+后端运行 `python -m pytest`，前端运行 `npm test` 和 `npm run build`。自动测试使用模拟设备，未执行真实 LUT 写入或保存。
 
 常见问题：
-- 枚举不到相机：先在 pylon Viewer 检查 GigE 网卡、IP、防火墙、供电。
+- 枚举不到相机：先在 pylon Viewer 或 MVS 检查 GigE 网卡、IP、防火墙、供电。
 - 相机打开失败：关闭 Viewer、其他采集进程；检查网络与 SDK。
 - 已连接但没有图像：确认 TriggerMode、TriggerSelector、TriggerSource，若外部触发则提供信号；查看 Viewer 是否正常出图。
 - 预览帧率低：检查 GigE 丢包、网卡速度；尝试降低 PREVIEW_MAX_WIDTH/JPEG_QUALITY。不要随意修改扫描用触发/ROI 配置。
@@ -169,7 +177,7 @@ acA1920-40gm 官方规格为 512 LUT 条目，12-bit 范围下索引步长为 8�
 | 方法 | 路径 | 参数/说明 |
 |---|---|---|
 | POST | /api/lut/software | `{"values":[256 个 0–255 数值],"enabled":true}` |
-| POST | /api/lut/hardware | `{"action":"apply","values":[...]}` （可选 `samples` 为 4096 个 0–255 浮点值，省略时按原 256 项表线性插值）或 `{"action":"disable"}`，202 表示任务已接收，不代表写入完成 |
+| POST | /api/lut/hardware | `{"action":"apply","values":[...]}` （可选 `samples` 为 4096 个 0–255 浮点值，省略时按原 256 项表线性插值）、`{"action":"disable"}` 或海康独立保存 `{"action":"save"}`，202 表示任务已接收，不代表写入完成 |
 | GET | /api/status | `lut` 对象包含硬件状态、软件状态、任务状态、节点范围及直方图 |
 | WS | /ws/preview?compare=1 | 原拉取协议，二进制首字节 1 表示后续 JPEG 为左右拼接同帧，0 为单幅；原 `/ws/preview` 仍返回普通 JPEG |
 

@@ -20,6 +20,9 @@ export default function LutEditor({api,status,online}) {
   const [busy,setBusy]=useState(false);
   const graph=useRef(null), drag=useRef(null), file=useRef(null), queue=useRef(Promise.resolve());
   const lut=status.lut||{}, job=lut.job||{}, streaming=online&&status.state==='streaming';
+  const features=status.features||{};
+  const hik=features.vendor==='HIKROBOT';
+  const bank=features.lut_bank||'当前表';
   const hw=lut.hardware_enabled, locked=busy||job.state==='running';
   const [mode,setMode]=useState('pchip');
   const curve=React.useMemo(()=>makeCurve(points,mode),[points,mode]);
@@ -57,7 +60,8 @@ export default function LutEditor({api,status,online}) {
     if(!validPoints(p))throw new Error('曲线数据无效：需包含 0 和 255 端点、严格递增的整数 X 与 0–255 的 Y');preset(p);setMode(importedMode);setError('');
   }catch(e){setError(e.message);}finally{e.target.value='';}}
   async function hardware(action){
-    if(action==='apply'&&!window.confirm('将覆盖相机当前 LUT 表并短暂停止采集。不会自动恢复原 LUT，也不会保存 UserSet。确认写入？'))return;
+    if(action==='apply'&&!window.confirm(`将覆盖 ${status.serial} 的 LUT（${bank}）并短暂停采。部分相机会实时保存。不会自动恢复原表。确认写入？`))return;
+    if(action==='save'&&!window.confirm(`将相机 ${status.serial} 内的 ${bank} 保存到设备，可能覆盖之前保存的表。未写入的编辑不会保存，也不会修改上电参数集。确认保存？`))return;
     setBusy(true);setError('');setEnabled(false);
     try{await queue.current;await api('lut/hardware',{action,...(action==='apply'?{values:table,samples:curve.sample(4096)}:{})});}
     catch(e){setError(e.message);}finally{setBusy(false);}
@@ -90,9 +94,13 @@ export default function LutEditor({api,status,online}) {
       <label className="gamma-line">Gamma {gamma.toFixed(2)}<input type="range" min="0.2" max="3" step="0.05" value={gamma} disabled={locked} onChange={e=>gammaPreset(Number(e.target.value))}/></label>
       <div className="lut-row presets"><button disabled={locked} onClick={()=>file.current.click()}>导入</button><button onClick={()=>saveFile('curve.json',JSON.stringify({version:2,points,mode},null,2),'application/json')}>JSON</button><button onClick={()=>saveFile('lut.csv','Index,Value\n'+table.map((v,i)=>`${i},${v}`).join('\n'),'text/csv')}>CSV</button><input ref={file} type="file" accept=".json,.csv" hidden onChange={importFile}/></div>
       <div className="lut-hardware"><strong>相机硬件 LUT</strong><div className="lut-note">{hw===true?'已启用 · 左侧为相机映射后的输出':hw===false?'已关闭 · 可进行软件对比':'未读取 / 不支持'} {lut.meta?.entries?`· ${lut.meta.entries} 项 / 步长 ${lut.meta.index_step}`:''}</div>
-      <div className="lut-row"><button className="primary" disabled={!streaming||!lut.hardware_supported||locked} onClick={()=>hardware('apply')}>写入并启用</button><button disabled={!streaming||!lut.hardware_supported||locked} onClick={()=>hardware('disable')}>关闭硬件 LUT</button></div>
+      <div className="lut-row"><button className="primary" disabled={!streaming||!lut.hardware_supported||locked||features.gamma_enabled} onClick={()=>hardware('apply')}>写入并启用</button><button disabled={!streaming||!lut.hardware_supported||locked} onClick={()=>hardware('disable')}>关闭硬件 LUT</button></div>
       {job.message&&<div className={job.state==='error'?'lut-error':'lut-note'}>{job.message}</div>}
-      <div className="lut-note">写入期间短暂停采；不自动保存 UserSet。软件预览基于 Mono8，与高位深硬件映射可能略有差异。</div></div>
+      {hik&&<div className="lut-note">当前表 · {bank} {features.lut_index_max!=null&&`· 输入 0–${features.lut_index_max} / 输出 0–${features.lut_value_max}`}</div>}
+      {features.lut_save&&<button disabled={!streaming||locked||!hw||!lut.meta?.entries||job.state==='error'} onClick={()=>hardware('save')}>保存已写入的 LUT 到相机</button>}
+      {hik&&features.gamma_enabled&&<div className="lut-error">请先在 MVS 中关闭 Gamma 后重连，再写入 LUT。</div>}
+      {hik&&features.pixel_format?.startsWith('Bayer')&&<div className="lut-note">Bayer 原始输出可能绕过硬件 LUT。回读成功仅确认表值，请用实拍画面核对效果。</div>}
+      <div className="lut-note">写入期间短暂停采，不自动保存 UserSet。软件预览使用 8 位图像{hik?'，彩色图逐通道映射':''}，与相机输出可能有差异。</div></div>
       {error&&<div className="lut-error" role="alert">{error}</div>}
     </div>
   </section>;

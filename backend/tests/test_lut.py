@@ -79,6 +79,45 @@ def test_hardware_preserves_fractional_samples():
         validate_table(samples, size=4096)
 
 
+def test_hik_10bit_input_12bit_output_and_explicit_save():
+    from app.camera import CameraService
+
+    class Hik(FakeCamera):
+        model = 'MV-CU120-10GC'
+        grabbing = True
+        saves = 0
+        def IsGrabbing(self): return self.grabbing
+        def StartGrabbing(self): self.grabbing = True
+        def StopGrabbing(self): self.grabbing = False
+        def save_lut(self):
+            assert not self.grabbing
+            self.saves += 1
+
+    c = Hik()
+    c.LUTIndex.hi, c.LUTIndex.step = 1023, 1
+    service = CameraService()
+    service._hardware_supported = True
+    service._mark_streaming({'lut_save': True})
+    with pytest.raises(RuntimeError):
+        service.request_hardware_lut('save')
+    service.request_hardware_lut('apply', np.arange(256), np.linspace(0,255,4096))
+    service._process_lut_job(c)
+    assert c.grabbing and c.saves == 0
+    assert len(c.LUTValue.table) == 1024
+    assert c.LUTValue.table[0] == 0
+    assert c.LUTValue.table[512] == 2050
+    assert c.LUTValue.table[1023] == 4095
+    assert service.status()['lut']['job']['state'] == 'done'
+    service.request_hardware_lut('save')
+    service._process_lut_job(c)
+    assert c.grabbing and c.saves == 1
+    service.request_hardware_lut('disable')
+    service._process_lut_job(c)
+    assert not c.LUTEnable.GetValue() and c.grabbing
+    with pytest.raises(RuntimeError):
+        service.request_hardware_lut('save')
+
+
 def test_dense_camera_still_checks_index_one():
     c = FakeCamera()
     c.model = 'dense'

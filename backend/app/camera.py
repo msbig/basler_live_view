@@ -1,7 +1,9 @@
 """Single owner of the camera SDK; preview frames are disposable."""
 from __future__ import annotations
 
+import logging
 import threading
+from . import hik
 import time
 from collections import deque
 from typing import Any
@@ -20,11 +22,23 @@ def get_pylon():
 def list_devices(mock: bool = False) -> list[dict]:
     if mock:
         return [{"serial": "MOCK-001", "model": "模拟单色相机", "ip": ""}]
-    factory = get_pylon().TlFactory.GetInstance()
-    devices = []
-    for info in factory.EnumerateDevices():
-        ip = info.GetIpAddress() if hasattr(info, "GetIpAddress") else ""
-        devices.append({"serial": info.GetSerialNumber(), "model": info.GetModelName(), "ip": ip})
+    devices, errors = [], []
+    try:
+        for info in get_pylon().TlFactory.GetInstance().EnumerateDevices():
+            if 'basler' not in info.GetVendorName().lower():
+                continue
+            ip = info.GetIpAddress() if hasattr(info, "GetIpAddress") else ""
+            devices.append(dict(serial=info.GetSerialNumber(), model=info.GetModelName(), ip=ip, vendor='Basler'))
+    except Exception as exc:
+        errors.append(f'pylon: {exc}')
+    try:
+        devices.extend(device for device, _ in hik.enumerate_hik())
+    except Exception as exc:
+        errors.append(f'MVS: {exc}')
+    if errors:
+        logging.warning(' / '.join(errors))
+        if not devices:
+            raise RuntimeError(' / '.join(errors))
     return devices
 
 
@@ -77,11 +91,11 @@ class CameraService:
         self._started = 0.0
         self._next_preview = 0.0
 
-    def start(self, serial: str):
+    def start(self, serial: str, vendor=None):
         with self._lifecycle_lock:
-            self._start(serial)
+            self._start(serial, vendor)
 
-    def _start(self, serial: str):
+    def _start(self, serial: str, vendor):
         with self._lock:
             if self._thread and self._thread.is_alive():
                 raise RuntimeError("已有采集任务，请先停止并等待释放相机")
@@ -89,6 +103,8 @@ class CameraService:
             self._state = "connecting"
             self._error = ""
             self._serial = serial
+            self._vendor = vendor
+            self._software_lut = False
             self._features = {}
             self._frame = None
             self._compare_frame = None
@@ -164,6 +180,14 @@ class CameraService:
                 raise RuntimeError('请先连接支持 LUT 的相机')
             if self._lut_result['state'] == 'running':
                 raise RuntimeError('已有 LUT 操作正在执行')
+            if action == 'save' and not self._features.get('lut_save'):
+                raise RuntimeError('当前设备不支持独立 LUTSave')
+            if action == 'save' and (not self._hardware_enabled or not self._lut_meta):
+                raise RuntimeError('请先写入并验证当前 LUT')
+            if action == 'apply':
+                self._lut_meta = {}
+            if action == 'apply' and self._features.get('gamma_enabled'):
+                raise RuntimeError('请先在 MVS 中关闭 Gamma，再写入 LUT')
             self._lut_job = (action, table)
             self._lut_result = {'state': 'running', 'message': '正在配置相机 LUT'}
 
@@ -182,15 +206,18 @@ class CameraService:
                 meta = {'entries': 256, 'index_min': 0, 'index_max': 255, 'index_step': 1, 'value_max': 255}
             else:
                 camera.StopGrabbing()
-                if action == 'apply':
+                if action == 'save':
+                    camera.save_lut()
+                elif action == 'apply':
                     meta = apply_camera_lut(camera, table)
                 else:
                     camera.LUTEnable.SetValue(False)
                     if camera.LUTEnable.GetValue():
                         raise RuntimeError('LUTEnable 未关闭')
-            result = {'state': 'done', 'message': '硬件 LUT 已写入并启用' if action == 'apply' else '硬件 LUT 已关闭'}
+            result = {'state': 'done', 'message': {'apply':'硬件 LUT 已写入并启用', 'disable':'硬件 LUT 已关闭',
+                                                    'save':'已执行 LUTSave，未修改上电参数集'}[action]}
         except Exception as exc:
-            result = {'state': 'error', 'message': str(exc) + '；写入可能不完整，请检查相机 LUT'}
+            result = {'state': 'error', 'message': str(exc) + ('；写入可能不完整，请检查相机 LUT' if action == 'apply' else '')}
         finally:
             enabled = (self._mock_hw_table is not None) if camera is None else read_feature(camera, 'LUTEnable')
             with self._lock:
@@ -202,7 +229,10 @@ class CameraService:
                 self._lut_result = result
                 self._next_preview = 0.0
             if camera is not None and not self._stop.is_set() and not camera.IsGrabbing():
-                camera.StartGrabbing(pylon.GrabStrategy_LatestImageOnly)
+                if pylon is None:
+                    camera.StartGrabbing()
+                else:
+                    camera.StartGrabbing(pylon.GrabStrategy_LatestImageOnly)
 
     def latest(self, after: int, compare=False):
         with self._lock:
@@ -215,7 +245,12 @@ class CameraService:
             if self.mock:
                 self._run_mock()
             else:
-                self._run_hardware()
+                if not self._vendor:
+                    self._vendor = next((d['vendor'] for d in list_devices() if d['serial'] == self._serial), None)
+                if self._vendor == 'HIKROBOT':
+                    self._run_hik()
+                else:
+                    self._run_hardware()
         except Exception as exc:
             with self._lock:
                 self._state = "error"
@@ -251,11 +286,15 @@ class CameraService:
         with self._lock:
             software = self._software_lut and self._hardware_enabled is False
             table = self._lut_table
-        # LUT before JPEG compression and before resizing, on the existing Mono8 path.
+        # Apply to each channel before resizing. Histogram shows luminance.
         mapped = cv2.LUT(image, table) if software else image
         sample = image[::4, ::4]
-        hist = np.bincount(sample.ravel(), minlength=256)
-        after = np.bincount(mapped[::4, ::4].ravel(), minlength=256) if software else hist
+        def histogram(pixels):
+            if pixels.ndim == 3:
+                pixels = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+            return np.bincount(pixels.ravel(), minlength=256)
+        hist = histogram(sample)
+        after = histogram(mapped[::4, ::4]) if software else hist
         if self.max_width > 0 and image.shape[1] > self.max_width:
             size = (self.max_width, round(image.shape[0] * self.max_width / image.shape[1]))
             image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
@@ -279,10 +318,32 @@ class CameraService:
             self._histogram_after = after.tolist()
             self._preview_times.append(time.monotonic())
 
+    def _run_hik(self):
+        with hik.HikCamera(self._serial) as camera:
+            features = camera.features()
+            try:
+                features.update(lut_index_max=camera.LUTIndex.GetMax(), lut_value_max=camera.LUTValue.GetMax())
+            except RuntimeError:
+                pass  # Some cameras expose the table only when enabled.
+            with self._lock:
+                self._hardware_enabled = camera.flag('LUTEnable')
+                self._hardware_supported = self._hardware_enabled is not None
+            if self._stop.is_set():
+                return
+            camera.StartGrabbing()
+            self._mark_streaming(features)
+            while not self._stop.is_set():
+                self._process_lut_job(camera)
+                if self._stop.is_set():
+                    break
+                frame = camera.grab(lambda: self._record_frame(time.monotonic()))
+                if frame is not None:
+                    self._publish(frame)
+
     def _run_hardware(self):
         pylon = get_pylon()
         factory = pylon.TlFactory.GetInstance()
-        info = next((d for d in factory.EnumerateDevices() if d.GetSerialNumber() == self._serial), None)
+        info = next((d for d in factory.EnumerateDevices() if d.GetSerialNumber() == self._serial and "basler" in d.GetVendorName().lower()), None)
         if info is None:
             raise RuntimeError(f"未发现序列号 {self._serial} 的相机")
         camera = pylon.InstantCamera(factory.CreateDevice(info))
@@ -291,7 +352,7 @@ class CameraService:
             if self._stop.is_set():
                 return
             features = {
-                "model": info.GetModelName(), "width": read_feature(camera, "Width"),
+                "vendor": "Basler", "model": info.GetModelName(), "width": read_feature(camera, "Width"),
                 "height": read_feature(camera, "Height"), "pixel_format": read_feature(camera, "PixelFormat"),
                 "exposure_us": read_feature(camera, "ExposureTime", "ExposureTimeAbs"),
                 "gain_db": read_feature(camera, "Gain", "GainAbs"), "gain_raw": read_feature(camera, "GainRaw"),

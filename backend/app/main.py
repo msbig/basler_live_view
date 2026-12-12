@@ -29,6 +29,7 @@ app = FastAPI(title="Basler Live View", lifespan=lifespan)
 
 class StartRequest(BaseModel):
     serial: str
+    vendor: Literal["Basler", "HIKROBOT"] | None = None
 
 
 @app.get("/api/devices")
@@ -47,7 +48,7 @@ def status():
 @app.post("/api/start", status_code=202)
 def start(request: StartRequest):
     try:
-        service.start(request.serial)
+        service.start(request.serial, request.vendor)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
     return service.status()
@@ -69,7 +70,7 @@ class SoftwareLutRequest(BaseModel):
 
 class HardwareLutRequest(BaseModel):
     samples: list[float] | None = Field(default=None, min_length=4096, max_length=4096)
-    action: Literal['apply', 'disable']
+    action: Literal['apply', 'disable', 'save']
     values: list[float] | None = Field(default=None, min_length=256, max_length=256)
 
 
