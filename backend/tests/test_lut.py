@@ -67,6 +67,18 @@ def test_ace_reports_unit_increment(hi):
     assert list(c.LUTValue.table.values()) == list(range(0, 4096, 8))
 
 
+def test_hardware_preserves_fractional_samples():
+    c = FakeCamera()
+    samples = np.linspace(0, 255, 4096)
+    samples[8] = 0.75
+    apply_camera_lut(c, validate_table(samples, size=4096))
+    assert c.LUTValue.table[8] == 12
+    assert c.LUTValue.table[4088] == 4088
+    samples[8] = np.nan
+    with pytest.raises(ValueError):
+        validate_table(samples, size=4096)
+
+
 def test_dense_camera_still_checks_index_one():
     c = FakeCamera()
     c.model = 'dense'
@@ -93,7 +105,9 @@ def test_live_compare_and_hardware_mode():
             assert pair.shape==(1200,3840)
             a,b=np.split(pair,2,axis=1)
             assert np.abs(a.astype(float)+b-255).mean()<3
-        assert client.post('/api/lut/hardware',json={'action':'apply','values':table}).status_code==202
+        payload = {'action':'apply','values':table,'samples':np.linspace(255,0,4096).tolist()}
+        assert client.post('/api/lut/hardware',json={**payload,'samples':[256]*4096}).status_code==400
+        assert client.post('/api/lut/hardware',json=payload).status_code==202
         import time
         def job_done():
             for _ in range(100):

@@ -2,11 +2,11 @@
 import numpy as np
 
 
-def validate_table(values):
+def validate_table(values, size=256):
     arr = np.asarray(values, dtype=float)
-    if arr.shape != (256,) or not np.isfinite(arr).all() or (arr < 0).any() or (arr > 255).any():
-        raise ValueError('LUT 必须包含 256 个 0–255 数值')
-    return np.rint(arr).astype(np.uint8)
+    if arr.shape != (size,) or not np.isfinite(arr).all() or (arr < 0).any() or (arr > 255).any():
+        raise ValueError(f'LUT 必须包含 {size} 个 0–255 数值')
+    return np.rint(arr).astype(np.uint8) if size == 256 else arr
 
 
 def camera_table(camera, table):
@@ -23,8 +23,8 @@ def camera_table(camera, table):
     indices = list(range(lo, hi + 1, step))
     if len(indices) > 4096:
         raise RuntimeError('不支持的 LUT 容量')
-    x = np.clip((np.asarray(indices) - lo) / (vmax - vmin) * 255, 0, 255)
-    values = np.rint(vmin + np.interp(x, np.arange(256), table) / 255 * (vmax-vmin)).astype(int)
+    x = np.clip((np.asarray(indices) - lo) / (vmax - vmin) * (len(table)-1), 0, len(table)-1)
+    values = np.rint(vmin + np.interp(x, np.arange(len(table)), table) / 255 * (vmax-vmin)).astype(int)
     return indices, values.tolist(), {'entries': len(indices), 'index_min': lo, 'index_max': hi, 'index_step': step, 'value_min': vmin, 'value_max': vmax}
 
 

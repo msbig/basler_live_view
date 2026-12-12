@@ -153,8 +153,12 @@ class CameraService:
             self._lut_table = table
             self._software_lut = bool(enabled)
 
-    def request_hardware_lut(self, action, values=None):
+    def request_hardware_lut(self, action, values=None, samples=None):
         table = validate_table(values) if action == 'apply' else None
+        if action == 'apply' and samples is not None:
+            precise = validate_table(samples, size=4096)
+            if not self.mock:
+                table = precise
         with self._lock:
             if self._state != 'streaming' or not self._hardware_supported:
                 raise RuntimeError('请先连接支持 LUT 的相机')

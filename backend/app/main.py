@@ -68,6 +68,7 @@ class SoftwareLutRequest(BaseModel):
 
 
 class HardwareLutRequest(BaseModel):
+    samples: list[float] | None = Field(default=None, min_length=4096, max_length=4096)
     action: Literal['apply', 'disable']
     values: list[float] | None = Field(default=None, min_length=256, max_length=256)
 
@@ -84,7 +85,7 @@ def software_lut(request: SoftwareLutRequest):
 @app.post('/api/lut/hardware', status_code=202)
 def hardware_lut(request: HardwareLutRequest):
     try:
-        service.request_hardware_lut(request.action, request.values)
+        service.request_hardware_lut(request.action, request.values, request.samples)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return service.status()

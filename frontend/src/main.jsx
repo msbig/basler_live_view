@@ -14,7 +14,7 @@ async function api(path, body) {
   return response.json();
 }
 const stateNames = {idle:'未连接', connecting:'连接中', streaming:'正在采集', stopping:'释放中', error:'相机异常'};
-const preferredSerial = '22171372';
+const preferredSerial = import.meta.env.VITE_CAMERA_SERIAL?.trim();
 
 function App() {
   const [devices, setDevices] = useState([]);
